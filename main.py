@@ -1,4 +1,4 @@
-"""CLI entry point for Voice Launcher."""
+﻿"""CLI entry point for Voice Launcher."""
 
 from __future__ import annotations
 
@@ -47,8 +47,8 @@ CONFIG_PATH = APP_DIR / "config.json"
 DEFAULT_CONFIG: dict[str, Any] = {
     "hotkey": "ctrl+alt+space",
     "ui_hotkey": "ctrl+space",
-    "energy_threshold": 600,
-    "silence_seconds": 0.35,
+    "energy_threshold": 250,
+    "silence_seconds": 0.7,
     "max_seconds": 9,
     "search_engine": "https://www.google.com/search?q=",
     "app_aliases": {"chrome": "Google Chrome", "edge": "Microsoft Edge"},
@@ -159,7 +159,7 @@ def cmd_prepare(config: dict[str, Any]) -> int:
         logging.exception("Failed to prepare offline artifacts")
         if prev_hf_offline is not None:
             os.environ["HF_HUB_OFFLINE"] = prev_hf_offline
-        _print(f"❌ Could not prepare offline files: {exc}")
+        _print(f"âťŚ Could not prepare offline files: {exc}")
         return 1
 
     # Pre-download STT model for the configured backend.
@@ -171,21 +171,21 @@ def cmd_prepare(config: dict[str, Any]) -> int:
         try:
             from faster_whisper import WhisperModel  # type: ignore
 
-            _print(f"⬇️  Downloading speech model ({stt_model})…")
+            _print(f"â¬‡ď¸Ź  Downloading speech model ({stt_model})â€¦")
             WhisperModel(stt_model, device=stt_device, compute_type=stt_compute)
-            _print("✅ Speech model cached.")
+            _print("âś… Speech model cached.")
         except Exception as exc:
             logging.exception("Failed to prepare STT model")
-            _print(f"⚠️  Cactus cached, but speech model download failed: {exc}")
+            _print(f"âš ď¸Ź  Cactus cached, but speech model download failed: {exc}")
     elif stt_backend in ("moonshine", "moonshine-onnx"):
-        _print("ℹ️  Moonshine selected: make sure moonshine-onnx and its model are installed/cached.")
+        _print("â„ąď¸Ź  Moonshine selected: make sure moonshine-onnx and its model are installed/cached.")
     else:
-        _print("ℹ️  Cactus STT selected: using cached Cactus/Whistle weights.")
+        _print("â„ąď¸Ź  Cactus STT selected: using cached Cactus/Whistle weights.")
 
     if configure_offline_mode(config):
-        _print("✅ Offline files are cached. Voice Launcher will not contact HF Hub at runtime.")
+        _print("âś… Offline files are cached. Voice Launcher will not contact HF Hub at runtime.")
     else:
-        _print("⚠️ Downloaded files, but offline paths could not be verified. Check voice_launcher.log.")
+        _print("âš ď¸Ź Downloaded files, but offline paths could not be verified. Check voice_launcher.log.")
     return 0
 
 
@@ -213,6 +213,7 @@ def load_config() -> dict[str, Any]:
     aliases = config.get("app_aliases")
     if not isinstance(aliases, dict):
         config["app_aliases"] = dict(DEFAULT_CONFIG["app_aliases"])
+    config["_config_path"] = str(CONFIG_PATH)
     return config
 
 
@@ -270,10 +271,10 @@ $Shortcut.Save()
         )
         if r.returncode != 0:
             logging.error("Startup shortcut creation failed: %s", r.stderr.strip())
-            _print("❌ Could not create startup shortcut. See voice_launcher.log.")
+            _print("âťŚ Could not create startup shortcut. See voice_launcher.log.")
             return 1
 
-    _print(f"✅ Startup enabled: {shortcut}")
+    _print(f"âś… Startup enabled: {shortcut}")
     _print("   Voice Launcher will start at Windows logon (popup, Ctrl+Space).")
     return 0
 
@@ -283,13 +284,13 @@ def cmd_remove_startup() -> int:
     try:
         if shortcut.exists():
             shortcut.unlink()
-            _print(f"✅ Startup removed: {shortcut}")
+            _print(f"âś… Startup removed: {shortcut}")
         else:
-            _print("ℹ️  Startup shortcut was not installed.")
+            _print("â„ąď¸Ź  Startup shortcut was not installed.")
         return 0
     except Exception as exc:
         logging.exception("Failed to remove startup shortcut")
-        _print(f"❌ Could not remove startup shortcut: {exc}")
+        _print(f"âťŚ Could not remove startup shortcut: {exc}")
         return 1
 
 
@@ -309,14 +310,14 @@ def cmd_apps(index: AppIndex, query: str | None) -> int:
     if query:
         match, score = index.find(query)
         if match:
-            _print(f"🔎 query: {query!r}")
+            _print(f"đź”Ž query: {query!r}")
             _print(f"  -> match: {match['name']} (score {score:.1f})")
             _print(f"     path: {match['path']}")
             target = match.get("target")
             if target and target != match["path"]:
                 _print(f"     target: {target}")
         else:
-            _print(f"🔎 query: {query!r}")
+            _print(f"đź”Ž query: {query!r}")
             _print("  -> no confident match")
         suggestions = index.top_matches(query, limit=5)
         if suggestions:
@@ -326,15 +327,25 @@ def cmd_apps(index: AppIndex, query: str | None) -> int:
         return 0
 
     apps = index.apps
-    _print(f"📦 Indexed apps: {len(apps)}")
+    _print(f"đź“¦ Indexed apps: {len(apps)}")
     for app in apps:
         _print(f"  - {app['name']}")
     return 0
 
 
+def _first_run_check(config: dict[str, Any]) -> None:
+    backend = str(config.get("stt_backend") or "faster-whisper").lower()
+    if backend in ("faster-whisper","whisper","fw"):
+        model = str(config.get("stt_model") or "base.en")
+        # quick check: HF cache usually has model dir; if not, warn once
+        cache = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+        if not cache.exists():
+            _print("⚠️  First run: speech model may need download. Run `python main.py prepare` once for offline use.")
+
+
 def cmd_refresh(index: AppIndex) -> int:
-    index.refresh()
-    _print(f"🔄 Index refreshed. {len(index.apps)} apps found.")
+    index.refresh(force=True)
+    _print(f"đź”„ Index refreshed. {len(index.apps)} apps found.")
     return 0
 
 
@@ -342,7 +353,7 @@ def cmd_say(pipeline: Pipeline, text: str) -> int:
     # Only the reply is shown; the input/echo is available in voice_launcher.log.
     logging.info("say input: %s", text)
     out = pipeline.run_text(text)
-    _print(f"→ {out['message']}")
+    _print(f"â†’ {out['message']}")
     return 0
 
 
@@ -350,19 +361,19 @@ def _terminal_callbacks() -> dict[str, Any]:
     """Callbacks that keep `listen`/`loop` output identical to before."""
 
     def on_listening() -> None:
-        _print("🎤 listening…")
+        _print("đźŽ¤ listeningâ€¦")
 
     def on_heard(text: str) -> None:
-        _print(f"→ heard: \"{text}\"")
+        _print(f"â†’ heard: \"{text}\"")
 
     def on_thinking() -> None:
         pass
 
     def on_result(ok: bool, message: str) -> None:
         if not ok and "didn't hear anything" in (message or "").lower():
-            _print("→ (no speech heard)")
+            _print("â†’ (no speech heard)")
         else:
-            _print(f"→ {message}")
+            _print(f"â†’ {message}")
 
     return {
         "on_listening": on_listening,
@@ -381,7 +392,7 @@ def cmd_listen(pipeline: Pipeline) -> int:
 
 def cmd_loop(pipeline: Pipeline, config: dict[str, Any]) -> int:
     hotkey = str(config.get("hotkey", "ctrl+alt+space"))
-    _print(f"🎙️  Voice Launcher running. Hotkey: {hotkey} (Ctrl+C to exit)")
+    _print(f"đźŽ™ď¸Ź  Voice Launcher running. Hotkey: {hotkey} (Ctrl+C to exit)")
     _print("    Press Enter to trigger manually if the hotkey is unavailable.")
 
     use_hotkey = False
@@ -389,6 +400,12 @@ def cmd_loop(pipeline: Pipeline, config: dict[str, Any]) -> int:
         import keyboard  # type: ignore
 
         def on_hotkey() -> None:
+            global _LAST_TRIGGER
+            import time as _time
+            now = _time.monotonic()
+            if pipeline.busy or (now - _LAST_TRIGGER) < 1.5:
+                return
+            _LAST_TRIGGER = now
             try:
                 pipeline.listen_sync(_terminal_callbacks())
             except Exception:
@@ -396,10 +413,10 @@ def cmd_loop(pipeline: Pipeline, config: dict[str, Any]) -> int:
 
         keyboard.add_hotkey(hotkey, on_hotkey)
         use_hotkey = True
-        _print("✅ Hotkey registered. Waiting for trigger…")
+        _print("âś… Hotkey registered. Waiting for triggerâ€¦")
     except Exception as exc:
         logging.warning("Hotkey unavailable: %s", exc)
-        _print("ℹ️  Global hotkey unavailable; falling back to Enter-to-talk mode.")
+        _print("â„ąď¸Ź  Global hotkey unavailable; falling back to Enter-to-talk mode.")
 
     try:
         if use_hotkey:
@@ -416,9 +433,9 @@ def cmd_loop(pipeline: Pipeline, config: dict[str, Any]) -> int:
                 if line.strip().lower() in ("q", "quit", "exit"):
                     break
                 pipeline.listen_sync(_terminal_callbacks())
-                _print("Press Enter to listen again (or type q to quit)…")
+                _print("Press Enter to listen again (or type q to quit)â€¦")
     except KeyboardInterrupt:
-        _print("\n👋 Bye.")
+        _print("\nđź‘‹ Bye.")
     finally:
         if use_hotkey:
             try:
@@ -434,12 +451,13 @@ def cmd_ui(pipeline: Pipeline, config: dict[str, Any]) -> int:
     """PySide6 popup frontend driven entirely by Pipeline callbacks."""
     try:
         from PySide6.QtCore import QTimer
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtGui import QAction
+        from PySide6.QtWidgets import QApplication, QMenu, QStyle, QSystemTrayIcon
 
         from ui_popup import PopupBridge, PopupWindow
     except Exception as exc:
         logging.warning("PySide6 UI unavailable: %s", exc)
-        _print("❌ PySide6 is not installed. Run `pip install -r requirements.txt` to use `ui`.")
+        _print("âťŚ PySide6 is not installed. Run `pip install -r requirements.txt` to use `ui`.")
         return 1
 
     app = QApplication.instance() or QApplication(sys.argv)
@@ -452,8 +470,25 @@ def cmd_ui(pipeline: Pipeline, config: dict[str, Any]) -> int:
     bridge.thinking.connect(popup.show_thinking)
     bridge.result.connect(popup.show_result)
 
+    tray = None
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        tray = QSystemTrayIcon(app)
+        icon = app.style().standardIcon(QStyle.SP_MediaVolume)
+        tray.setIcon(icon)
+        menu = QMenu()
+        act_listen = QAction("Listen (Ctrl+Space)", menu)
+        act_listen.triggered.connect(bridge.trigger.emit)
+        menu.addAction(act_listen)
+        menu.addSeparator()
+        act_quit = QAction("Quit", menu)
+        act_quit.triggered.connect(app.quit)
+        menu.addAction(act_quit)
+        tray.setContextMenu(menu)
+        tray.setToolTip("Voice Launcher")
+        tray.show()
+
     hotkey = str(config.get("ui_hotkey") or config.get("hotkey") or "ctrl+space")
-    _print(f"🎙️  Popup ready. Press {hotkey} anywhere to talk (Ctrl+C to exit).")
+    _print(f"đźŽ™ď¸Ź  Popup ready. Press {hotkey} anywhere to talk (Ctrl+C to exit).")
 
     hotkey_handle = None
     poll_timer = None
@@ -461,10 +496,10 @@ def cmd_ui(pipeline: Pipeline, config: dict[str, Any]) -> int:
         import keyboard  # type: ignore
 
         hotkey_handle = keyboard.add_hotkey(hotkey, bridge.trigger.emit)
-        _print("✅ Global hotkey registered.")
+        _print("âś… Global hotkey registered.")
     except Exception as exc:
         logging.warning("UI hotkey unavailable: %s", exc)
-        _print(f"ℹ️  Global hotkey unavailable ({exc}); using polling fallback.")
+        _print(f"â„ąď¸Ź  Global hotkey unavailable ({exc}); using polling fallback.")
         try:
             import keyboard as _kb  # type: ignore
 
@@ -484,7 +519,7 @@ def cmd_ui(pipeline: Pipeline, config: dict[str, Any]) -> int:
             poll_timer.timeout.connect(poll)
             poll_timer.start()
         except Exception:
-            _print("⚠️  No hotkey backend. Use `python main.py listen` instead.")
+            _print("âš ď¸Ź  No hotkey backend. Use `python main.py listen` instead.")
 
     try:
         import signal
@@ -514,10 +549,16 @@ def cmd_ui(pipeline: Pipeline, config: dict[str, Any]) -> int:
     return 0
 
 
+_LAST_TRIGGER = 0.0
+
 def _ui_start_cycle(popup: Any, bridge: Any, pipeline: Pipeline) -> None:
     """Runs on the Qt main thread; Pipeline emits signals from its worker."""
-    if pipeline.busy:
+    global _LAST_TRIGGER
+    import time as _time
+    now = _time.monotonic()
+    if pipeline.busy or (now - _LAST_TRIGGER) < 1.5:
         return
+    _LAST_TRIGGER = now
     pipeline.listen_once(bridge.callbacks())
 
 
@@ -585,7 +626,7 @@ def main(argv: list[str] | None = None) -> int:
         index = AppIndex(config=config)
     except Exception:
         logging.exception("Failed to build app index")
-        _print("❌ Failed to build app index. See voice_launcher.log for details.")
+        _print("âťŚ Failed to build app index. See voice_launcher.log for details.")
         return 1
 
     brain = Brain(index=index, config=config)
@@ -593,6 +634,7 @@ def main(argv: list[str] | None = None) -> int:
     # Preload STT model in background to reduce first-command latency.
     if cmd in ("ui", "listen", "loop"):
         pipeline.warmup(background=True)
+        _first_run_check(config)
 
     try:
         if cmd == "apps":
@@ -610,13 +652,15 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 2
     except KeyboardInterrupt:
-        _print("\n👋 Bye.")
+        _print("\nđź‘‹ Bye.")
         return 130
     except Exception:
         logging.exception("Unhandled error")
-        _print("❌ Something went wrong. See voice_launcher.log for details.")
+        _print("âťŚ Something went wrong. See voice_launcher.log for details.")
         return 1
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+

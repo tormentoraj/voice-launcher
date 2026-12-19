@@ -32,6 +32,7 @@ class Pipeline:
         self._lock = threading.Lock()
         self._busy = False
         self.last_result: dict[str, Any] = {"ok": False, "type": "none", "text": "", "message": ""}
+        self.last_heard: str = ""
 
     def run_text(self, text: str) -> dict[str, Any]:
         typed = str(text or "").strip()
@@ -91,11 +92,21 @@ class Pipeline:
         try:
             _emit(callbacks, "on_listening")
             ears = self._get_ears()
+            dev = self.config.get("input_device")
+            profiles = self.config.get("mic_profiles") or {}
+            prof = profiles.get(str(dev)) if isinstance(profiles, dict) else None
             audio = ears.record_until_silence(
-                energy_threshold=int(self.config.get("energy_threshold", 600)),
-                silence_seconds=float(self.config.get("silence_seconds", 0.35)),
+                energy_threshold=int(self.config.get("energy_threshold", 250)),
+                silence_seconds=float(self.config.get("silence_seconds", 0.7)),
                 max_seconds=float(self.config.get("max_seconds", 9.0)),
+                auto_calibrate=bool(self.config.get("auto_calibrate", True)),
+                device=dev,
+                profile_threshold=float(prof) if prof else None,
             )
+            lt = getattr(ears, "LAST_THRESHOLD", None)
+            if lt and isinstance(profiles, dict):
+                profiles[str(dev)] = round(float(lt), 1)
+                self.config["mic_profiles"] = profiles
             if audio is None:
                 msg = "I didn't hear anything. Hold the hotkey and say a command."
                 result["message"] = msg
@@ -106,7 +117,9 @@ class Pipeline:
                 audio,
                 keywords=self.recognition_keywords(),
                 language=str(self.config.get("transcription_language") or "en") or None,
+                backend=str(self.config.get("stt_backend") or "faster-whisper"),
                 model=str(self.config.get("stt_model") or "base.en"),
+                fast_model=str(self.config.get("stt_fast_model") or ""),
                 compute_type=str(self.config.get("stt_compute_type") or "int8"),
                 device=str(self.config.get("stt_device") or "cpu"),
             ) or "").strip()
@@ -114,7 +127,9 @@ class Pipeline:
             if text:
                 _emit(callbacks, "on_heard", text)
             _emit(callbacks, "on_thinking")
+            self.config["_last_heard"] = self.last_heard
             msg = str(self.brain.handle(text)).strip() if text else "I didn't catch that. Try 'open Chrome'."
+            self.last_heard = text
             result.update({"ok": self._ok(msg), "message": msg})
             _emit(callbacks, "on_result", result["ok"], msg)
         except Exception as exc:
@@ -155,3 +170,5 @@ class Pipeline:
     def _ok(message: str) -> bool:
         low = (message or "").lower()
         return not (low.startswith("❌") or low.startswith("⚠️") or any(m in low for m in _FAIL))
+
+

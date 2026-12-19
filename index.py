@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +118,30 @@ def _scan_start_menu() -> list[dict[str, Any]]:
     return apps
 
 
+def _scan_start_apps() -> list[dict[str, Any]]:
+    """UWP/Store apps via PowerShell Get-StartApps."""
+    apps: list[dict[str, Any]] = []
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress"],
+            capture_output=True, text=True, timeout=10,
+        )
+        if r.returncode != 0 or not r.stdout.strip():
+            return apps
+        data = json.loads(r.stdout)
+        if isinstance(data, dict):
+            data = [data]
+        for item in data if isinstance(data, list) else []:
+            name = str((item or {}).get("Name") or "").strip()
+            appid = str((item or {}).get("AppID") or "").strip()
+            if name and appid and not _should_skip(name):
+                apps.append({"name": name, "path": f"shell:AppsFolder\\\\{appid}", "target": appid, "source": "start_apps"})
+    except Exception as exc:
+        log.debug("Get-StartApps scan failed: %s", exc)
+    return apps
+
+
 def _scan_registry_app_paths() -> list[dict[str, Any]]:
     apps: list[dict[str, Any]] = []
     if winreg is None:
@@ -213,13 +240,52 @@ class AppIndex:
     def apps(self) -> list[dict[str, Any]]:
         return list(self._apps)
 
-    def refresh(self) -> None:
+    def refresh(self, force: bool = False) -> None:
+        cache = self._cache_path()
+        cached = None if force else self._load_cache(cache)
+        if cached is not None:
+            self._apps = cached
+            self._by_key = {_normalize_key(a["name"]): a for a in self._apps}
+            log.info("Loaded %d applications from cache", len(self._apps))
+            return
         apps = []
         apps.extend(_scan_start_menu())
+        apps.extend(_scan_start_apps())
         apps.extend(_scan_registry_app_paths())
         self._apps = _dedupe(apps)
         self._by_key = {_normalize_key(a["name"]): a for a in self._apps}
+        self._save_cache(cache)
         log.info("Indexed %d applications", len(self._apps))
+
+    def _cache_path(self) -> Path | None:
+        p = self.config.get("_config_path")
+        if not p:
+            return None
+        return Path(str(p)).with_name("apps_cache.json")
+
+    def _load_cache(self, path: Path | None) -> list[dict[str, Any]] | None:
+        if not path or not path.exists():
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            ts = float((data or {}).get("ts") or 0)
+            ttl = float(self.config.get("index_cache_seconds", 3600))
+            if ttl > 0 and (time.time() - ts) > ttl:
+                return None
+            apps = data.get("apps")
+            if isinstance(apps, list):
+                return [a for a in apps if isinstance(a, dict) and a.get("name") and a.get("path")]
+        except Exception:
+            return None
+        return None
+
+    def _save_cache(self, path: Path | None) -> None:
+        if not path:
+            return
+        try:
+            path.write_text(json.dumps({"ts": time.time(), "apps": self._apps}, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            log.debug("Could not save app cache", exc_info=True)
 
     def _alias_lookup(self, spoken: str) -> dict[str, Any] | None:
         aliases = self.config.get("app_aliases") or {}
@@ -253,7 +319,10 @@ class AppIndex:
         app = self._by_key.get(target_key)
         if app:
             return app
-        found, score = self._fuzzy_find(target_name, threshold=70)
+        # Allow alias to point directly to a path/exe.
+        if os.path.exists(target_name):
+            return {"name": Path(target_name).stem, "path": target_name, "target": target_name, "source": "alias"}
+        found, score = self._fuzzy_find(target_name, threshold=85)
         if found:
             return found
         # Alias explicitly configured but target not indexed on this machine.

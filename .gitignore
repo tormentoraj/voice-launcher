@@ -8,3 +8,9 @@ build_tmp/
 dist/
 dist_*/
 *.spec
+
+models/
+
+launcher.log
+nitro_api.log
+apps_cache.json

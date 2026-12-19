@@ -4,5 +4,7 @@ voice_launcher.log
 .venv/
 *.wav
 build/
+build_tmp/
 dist/
+dist_*/
 *.spec

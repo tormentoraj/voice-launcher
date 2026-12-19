@@ -20,14 +20,27 @@ from core import Pipeline  # noqa: E402
 from index import AppIndex  # noqa: E402
 
 
-def _app_dir() -> Path:
-    """Directory for mutable user files (config/log) next to the app."""
+def _bundle_dir() -> Path:
     if getattr(sys, "frozen", False):
         return Path(sys.executable).resolve().parent
     return _HERE
 
 
-APP_DIR = _app_dir()
+def _user_dir() -> Path:
+    """Writable dir for logs/config."""
+    if getattr(sys, "frozen", False):
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        p = Path(base) / "VoiceLauncher" if base else _bundle_dir()
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except Exception:
+            return Path.home()
+    return _HERE
+
+
+APP_DIR = _user_dir()
+BUNDLE_DIR = _bundle_dir()
 LOG_PATH = APP_DIR / "voice_launcher.log"
 CONFIG_PATH = APP_DIR / "config.json"
 
@@ -35,14 +48,18 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "hotkey": "ctrl+alt+space",
     "ui_hotkey": "ctrl+space",
     "energy_threshold": 600,
-    "silence_seconds": 0.45,
+    "silence_seconds": 0.35,
     "max_seconds": 9,
     "search_engine": "https://www.google.com/search?q=",
     "app_aliases": {"chrome": "Google Chrome", "edge": "Microsoft Edge"},
     # Recognition tuning
-    "audio_mode": True,          # Needle 3 + Whistle in one native pass when available
+    "audio_mode": True,          # Native Cactus audio->tool pass (used only when stt_backend=cactus)
     "transcription_language": "en",
-    "whistle_weights": None,     # optional tuned whistle.cact path
+    "whistle_weights": None,     # optional tuned whistle.cact path (cactus backend)
+    "stt_backend": "faster-whisper",  # faster-whisper | moonshine | cactus
+    "stt_model": "base.en",           # e.g. base.en / small.en / moonshine/base
+    "stt_compute_type": "int8",       # faster-whisper compute type
+    "stt_device": "cpu",
     "max_keywords": 40,
     "recognition_keywords": [],  # extra phrases to bias toward
     # Once artifacts are cached, point Cactus at local files and forbid HF calls.
@@ -59,10 +76,16 @@ def _configure_console() -> None:
 
 
 def setup_logging() -> None:
+    handlers: list[logging.Handler] = []
+    try:
+        APP_DIR.mkdir(parents=True, exist_ok=True)
+        handlers.append(logging.FileHandler(LOG_PATH, encoding="utf-8"))
+    except Exception:
+        pass
     logging.basicConfig(
-        filename=str(LOG_PATH),
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+        handlers=handlers or [logging.NullHandler()],
     )
 
     # Keep third-party download chatter out of the terminal. Set these before
@@ -124,6 +147,8 @@ def configure_offline_mode(config: dict[str, Any]) -> bool:
 
 def cmd_prepare(config: dict[str, Any]) -> int:
     """Download Cactus engine + weights once, then switch to offline mode."""
+    # Allow downloads during explicit prepare, even if offline mode was pre-set.
+    prev_hf_offline = os.environ.pop("HF_HUB_OFFLINE", None)
     try:
         from cactus.agent import fetch  # type: ignore
 
@@ -132,8 +157,30 @@ def cmd_prepare(config: dict[str, Any]) -> int:
         fetch.fetch_weights(fetch.WHISTLE)
     except Exception as exc:
         logging.exception("Failed to prepare offline artifacts")
+        if prev_hf_offline is not None:
+            os.environ["HF_HUB_OFFLINE"] = prev_hf_offline
         _print(f"❌ Could not prepare offline files: {exc}")
         return 1
+
+    # Pre-download STT model for the configured backend.
+    stt_backend = str(config.get("stt_backend") or "faster-whisper").strip().lower()
+    stt_model = str(config.get("stt_model") or "base.en").strip()
+    stt_compute = str(config.get("stt_compute_type") or "int8").strip()
+    stt_device = str(config.get("stt_device") or "cpu").strip()
+    if stt_backend in ("faster-whisper", "whisper", "fw"):
+        try:
+            from faster_whisper import WhisperModel  # type: ignore
+
+            _print(f"⬇️  Downloading speech model ({stt_model})…")
+            WhisperModel(stt_model, device=stt_device, compute_type=stt_compute)
+            _print("✅ Speech model cached.")
+        except Exception as exc:
+            logging.exception("Failed to prepare STT model")
+            _print(f"⚠️  Cactus cached, but speech model download failed: {exc}")
+    elif stt_backend in ("moonshine", "moonshine-onnx"):
+        _print("ℹ️  Moonshine selected: make sure moonshine-onnx and its model are installed/cached.")
+    else:
+        _print("ℹ️  Cactus STT selected: using cached Cactus/Whistle weights.")
 
     if configure_offline_mode(config):
         _print("✅ Offline files are cached. Voice Launcher will not contact HF Hub at runtime.")
@@ -144,18 +191,25 @@ def cmd_prepare(config: dict[str, Any]) -> int:
 
 def load_config() -> dict[str, Any]:
     config = dict(DEFAULT_CONFIG)
-    try:
-        if CONFIG_PATH.exists():
-            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                config.update(data)
-            else:
-                logging.warning("config.json is not a JSON object; using defaults")
-        else:
-            logging.info("config.json not found; using defaults")
-    except Exception as exc:
-        logging.warning("Failed to load config.json: %s; using defaults", exc)
-    # ensure nested alias dict is sane
+    candidates = [CONFIG_PATH]
+    bundled = BUNDLE_DIR / "config.json"
+    if bundled not in candidates:
+        candidates.append(bundled)
+    # PyInstaller --add-data also puts config inside _MEIPASS.
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        mp = Path(meipass) / "config.json"
+        if mp not in candidates:
+            candidates.append(mp)
+    for path in candidates:
+        try:
+            if path.exists():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    config.update(data)
+                break
+        except Exception as exc:
+            logging.warning("Failed to load %s: %s", path, exc)
     aliases = config.get("app_aliases")
     if not isinstance(aliases, dict):
         config["app_aliases"] = dict(DEFAULT_CONFIG["app_aliases"])
@@ -536,6 +590,9 @@ def main(argv: list[str] | None = None) -> int:
 
     brain = Brain(index=index, config=config)
     pipeline = Pipeline(index=index, brain=brain, config=config)
+    # Preload STT model in background to reduce first-command latency.
+    if cmd in ("ui", "listen", "loop"):
+        pipeline.warmup(background=True)
 
     try:
         if cmd == "apps":

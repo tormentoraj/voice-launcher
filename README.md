@@ -14,9 +14,8 @@ No cloud APIs. No GPU required.
 ## Tech stack
 
 - Python 3.10+
-- [cactus-compute](https://pypi.org/project/cactus-compute/) (`cactus`)
-  - Needle 3 for local tool calling
-  - Whistle for local speech-to-text (`cactus.transcribe`)
+- [cactus-compute](https://pypi.org/project/cactus-compute/) (`cactus`) — Needle 3 for local tool calling / routing
+- [faster-whisper](https://github.com/SYSTRAN/faster-whisper) — local speech-to-text (default: `base.en`, int8)
 - `sounddevice` for microphone capture (16 kHz mono)
 - `rapidfuzz` for fuzzy app-name matching
 - `keyboard` for optional global hotkey
@@ -119,10 +118,13 @@ python main.py remove-startup
 - `silence_seconds`: stop recording after this much continuous silence (default `0.45`; the recorded clip is also trimmed to ~120 ms after the last voiced block, so the "after I stop talking" window is short).
 - `max_seconds`: hard cap for one utterance.
 - `app_aliases`: manual name fixes (exact alias wins). These are also fed to Whistle as keyword-biasing phrases.
-- `audio_mode`: when `true`, a voice clip goes through Needle 3 + Whistle in one native pass (`Cactus.complete(audio=...)`), so the tool call is chosen from the audio itself. Falls back to plain transcription + text routing automatically.
-- `transcription_language`: force `en` for short English commands instead of language auto-detection.
-- `whistle_weights`: optional path to a tuned `whistle.cact` for a domain-specific model.
-- `max_keywords` / `recognition_keywords`: control the keyword-biasing list built from indexed app names and aliases.
+- `stt_backend`: speech recognition backend. Default `faster-whisper` (local Whisper). Options: `faster-whisper`, `moonshine`, `cactus` (legacy Whistle).
+- `stt_model`: model name/path. Default `base.en` (Whisper base English). Examples: `small.en`, `moonshine/base`.
+- `stt_compute_type`: faster-whisper compute type (default `int8`, good CPU quantized option).
+- `stt_device`: `cpu` (default) or `cuda`.
+- `transcription_language`: force `en` for short English commands.
+- `audio_mode`: only used with `stt_backend=cactus` (native Cactus audio->tool pass). For faster-whisper/moonshine, transcription is followed by normal text routing.
+- `max_keywords` / `recognition_keywords`: keyword hints from indexed app names/aliases.
 - `ui_hotkey`: global hotkey for the popup (default `ctrl+space`). The terminal `loop` keeps its own `hotkey`.
 - `popup`: overlay geometry and timing — `position` (currently `top-center`), `margin_px` below the screen top, `width`/`height` of the card, and `result_hide_seconds` before it fades out.
 
@@ -137,13 +139,13 @@ If `config.json` is missing or invalid, safe defaults are used.
 ## How it works
 
 - `index.py` scans Start Menu shortcuts and Windows App Paths registry entries, then fuzzy-matches spoken names with RapidFuzz.
-- `ears.py` records 16 kHz mono audio with energy-based VAD, trims trailing silence, writes a temp WAV, and transcribes it offline with `cactus.transcribe()` (with optional keyword biasing and forced language).
-- `brain.py` gives Needle 3 three tools (`open_app`, `search_web`, `open_website`). With `audio_mode` on, it first tries `agent.complete(audio=clip.wav, keywords=[...])` so Needle 3 and Whistle run together; if that is unavailable it falls back to transcribed text routing, then to rules.
+- `ears.py` records 16 kHz mono audio with energy-based VAD, trims trailing silence, and transcribes offline using the configured STT backend (default: `faster-whisper` `base.en`, int8).
+- `brain.py` gives Needle 3 three tools (`open_app`, `search_web`, `open_website`) and routes recognized text (with rule fallback). The legacy Cactus native audio->tool pass remains available when `stt_backend=cactus`.
 - `main.py` wires the CLI, config, logging, and hotkey loop.
 
 ## Offline guarantee
 
-First run needs internet once to cache the Cactus engine and both model weights. After that the app does **not** contact Hugging Face or any cloud API.
+First run needs internet once to cache the speech model (and Cactus tool-routing artifacts). After that the app does **not** contact Hugging Face or any cloud API.
 
 Cache everything while online with:
 
@@ -151,7 +153,7 @@ Cache everything while online with:
 python main.py prepare
 ```
 
-`offline_mode: true` (default) then points Cactus at those local files via `CACTUS_LIB_PATH`, `CACTUS_NEEDLE_WEIGHTS`, and `CACTUS_WHISTLE_WEIGHTS`, and sets `HF_HUB_OFFLINE=1`. This matters because Cactus otherwise performs a Hub registration request even for already-cached weights. If any artifact is missing, the app falls back to a first-run download instead of crashing.
+This downloads the configured faster-whisper model (default `base.en`, int8) and Cactus local artifacts. `offline_mode: true` (default) then sets `HF_HUB_OFFLINE=1` and points Cactus at local files.
 
 The only network action at runtime is opening the user-requested search/website in the browser.
 

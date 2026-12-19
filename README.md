@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="logo.png" alt="Voice Launcher logo" width="180" />
+</p>
+
 # Voice Launcher
 
 Offline Windows command-line voice launcher. It listens to your microphone, transcribes speech locally, understands the command with a local tool-calling model, and launches apps or opens web searches.

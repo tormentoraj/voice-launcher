@@ -1,0 +1,7 @@
+cactus-compute
+sounddevice
+rapidfuzz
+keyboard
+numpy
+PySide6
+pywin32; platform_system=="Windows"

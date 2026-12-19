@@ -1,0 +1,469 @@
+"""CLI entry point for Voice Launcher."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+# Ensure local imports work when run as `python main.py ...`
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+
+from brain import Brain  # noqa: E402
+from core import Pipeline  # noqa: E402
+from index import AppIndex  # noqa: E402
+
+LOG_PATH = _HERE / "voice_launcher.log"
+CONFIG_PATH = _HERE / "config.json"
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "hotkey": "ctrl+alt+space",
+    "ui_hotkey": "ctrl+space",
+    "energy_threshold": 600,
+    "silence_seconds": 0.45,
+    "max_seconds": 9,
+    "search_engine": "https://www.google.com/search?q=",
+    "app_aliases": {"chrome": "Google Chrome", "edge": "Microsoft Edge"},
+    # Recognition tuning
+    "audio_mode": True,          # Needle 3 + Whistle in one native pass when available
+    "transcription_language": "en",
+    "whistle_weights": None,     # optional tuned whistle.cact path
+    "max_keywords": 40,
+    "recognition_keywords": [],  # extra phrases to bias toward
+    # Once artifacts are cached, point Cactus at local files and forbid HF calls.
+    "offline_mode": True,
+}
+
+
+def _configure_console() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
+def setup_logging() -> None:
+    logging.basicConfig(
+        filename=str(LOG_PATH),
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    # Keep third-party download chatter out of the terminal. Set these before
+    # Cactus/Whistle imports huggingface_hub on first use.
+    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+    os.environ.setdefault("HF_HUB_DISABLE_TELEMETRY", "1")
+    # huggingface_hub installs its own stderr handler when imported, so import
+    # it here first and then silence it (otherwise its first-use setup overwrites
+    # these settings later and the HF warning leaks into the terminal).
+    try:
+        import huggingface_hub  # noqa: F401
+    except Exception:
+        pass
+    for name in ("huggingface_hub", "huggingface_hub.utils._http", "huggingface_hub.file_download"):
+        hf_log = logging.getLogger(name)
+        hf_log.setLevel(logging.ERROR)
+        for handler in hf_log.handlers:
+            handler.setLevel(logging.ERROR)
+        hf_log.propagate = False
+
+
+def configure_offline_mode(config: dict[str, Any]) -> bool:
+    """Use only cached Cactus artifacts, never the HF Hub, at runtime.
+
+    Cactus normally calls huggingface_hub even when weights are cached (its
+    download-registration step forces a refresh). Pointing its environment at
+    local files bypasses that entirely. Returns True when fully offline-ready.
+    """
+    if not bool(config.get("offline_mode", True)):
+        logging.info("offline_mode disabled in config")
+        return False
+    try:
+        from cactus.agent import fetch  # type: ignore
+
+        lib = os.environ.get("CACTUS_LIB_PATH") or os.path.join(
+            fetch.engine_cache_dir(), fetch.lib_name()
+        )
+        needle = os.environ.get("CACTUS_NEEDLE_WEIGHTS") or os.path.join(
+            fetch.cache_dir(3), fetch.base_weights(3)
+        )
+        whistle = os.environ.get("CACTUS_WHISTLE_WEIGHTS") or os.path.join(
+            fetch.cache_dir(fetch.WHISTLE), fetch.base_weights(fetch.WHISTLE)
+        )
+        if os.path.isfile(lib) and os.path.isfile(needle) and os.path.isfile(whistle):
+            os.environ["CACTUS_LIB_PATH"] = lib
+            os.environ["CACTUS_NEEDLE_WEIGHTS"] = needle
+            os.environ["CACTUS_WHISTLE_WEIGHTS"] = whistle
+            os.environ["HF_HUB_OFFLINE"] = "1"
+            logging.info("Offline mode active: engine and weights are local files")
+            return True
+        logging.info(
+            "Offline artifacts not complete (lib=%s needle=%s whistle=%s); first run may download",
+            os.path.isfile(lib), os.path.isfile(needle), os.path.isfile(whistle),
+        )
+    except Exception as exc:
+        logging.info("Could not configure offline mode: %s", exc)
+    return False
+
+
+def cmd_prepare(config: dict[str, Any]) -> int:
+    """Download Cactus engine + weights once, then switch to offline mode."""
+    try:
+        from cactus.agent import fetch  # type: ignore
+
+        fetch.fetch_library(dest_dir=fetch.engine_cache_dir())
+        fetch.fetch_weights(3)
+        fetch.fetch_weights(fetch.WHISTLE)
+    except Exception as exc:
+        logging.exception("Failed to prepare offline artifacts")
+        _print(f"❌ Could not prepare offline files: {exc}")
+        return 1
+
+    if configure_offline_mode(config):
+        _print("✅ Offline files are cached. Voice Launcher will not contact HF Hub at runtime.")
+    else:
+        _print("⚠️ Downloaded files, but offline paths could not be verified. Check voice_launcher.log.")
+    return 0
+
+
+def load_config() -> dict[str, Any]:
+    config = dict(DEFAULT_CONFIG)
+    try:
+        if CONFIG_PATH.exists():
+            data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                config.update(data)
+            else:
+                logging.warning("config.json is not a JSON object; using defaults")
+        else:
+            logging.info("config.json not found; using defaults")
+    except Exception as exc:
+        logging.warning("Failed to load config.json: %s; using defaults", exc)
+    # ensure nested alias dict is sane
+    aliases = config.get("app_aliases")
+    if not isinstance(aliases, dict):
+        config["app_aliases"] = dict(DEFAULT_CONFIG["app_aliases"])
+    return config
+
+
+def _print(msg: str) -> None:
+    try:
+        print(msg, flush=True)
+    except UnicodeEncodeError:
+        # Last-resort fallback for odd consoles
+        try:
+            sys.stdout.buffer.write((msg + "\n").encode("utf-8", errors="replace"))
+            sys.stdout.buffer.flush()
+        except Exception:
+            print(msg.encode("ascii", errors="replace").decode("ascii"), flush=True)
+
+
+def cmd_apps(index: AppIndex, query: str | None) -> int:
+    if query:
+        match, score = index.find(query)
+        if match:
+            _print(f"🔎 query: {query!r}")
+            _print(f"  -> match: {match['name']} (score {score:.1f})")
+            _print(f"     path: {match['path']}")
+            target = match.get("target")
+            if target and target != match["path"]:
+                _print(f"     target: {target}")
+        else:
+            _print(f"🔎 query: {query!r}")
+            _print("  -> no confident match")
+        suggestions = index.top_matches(query, limit=5)
+        if suggestions:
+            _print("  closest matches:")
+            for app, s in suggestions:
+                _print(f"    - {app['name']} ({s:.1f})")
+        return 0
+
+    apps = index.apps
+    _print(f"📦 Indexed apps: {len(apps)}")
+    for app in apps:
+        _print(f"  - {app['name']}")
+    return 0
+
+
+def cmd_refresh(index: AppIndex) -> int:
+    index.refresh()
+    _print(f"🔄 Index refreshed. {len(index.apps)} apps found.")
+    return 0
+
+
+def cmd_say(pipeline: Pipeline, text: str) -> int:
+    # Only the reply is shown; the input/echo is available in voice_launcher.log.
+    logging.info("say input: %s", text)
+    out = pipeline.run_text(text)
+    _print(f"→ {out['message']}")
+    return 0
+
+
+def _terminal_callbacks() -> dict[str, Any]:
+    """Callbacks that keep `listen`/`loop` output identical to before."""
+
+    def on_listening() -> None:
+        _print("🎤 listening…")
+
+    def on_heard(text: str) -> None:
+        _print(f"→ heard: \"{text}\"")
+
+    def on_thinking() -> None:
+        pass
+
+    def on_result(ok: bool, message: str) -> None:
+        if not ok and "didn't hear anything" in (message or "").lower():
+            _print("→ (no speech heard)")
+        else:
+            _print(f"→ {message}")
+
+    return {
+        "on_listening": on_listening,
+        "on_heard": on_heard,
+        "on_thinking": on_thinking,
+        "on_result": on_result,
+    }
+
+
+def cmd_listen(pipeline: Pipeline) -> int:
+    out = pipeline.listen_sync(_terminal_callbacks())
+    if out.get("ok") or "didn't hear anything" in str(out.get("message", "")).lower():
+        return 0
+    return 1
+
+
+def cmd_loop(pipeline: Pipeline, config: dict[str, Any]) -> int:
+    hotkey = str(config.get("hotkey", "ctrl+alt+space"))
+    _print(f"🎙️  Voice Launcher running. Hotkey: {hotkey} (Ctrl+C to exit)")
+    _print("    Press Enter to trigger manually if the hotkey is unavailable.")
+
+    use_hotkey = False
+    try:
+        import keyboard  # type: ignore
+
+        def on_hotkey() -> None:
+            try:
+                pipeline.listen_sync(_terminal_callbacks())
+            except Exception:
+                logging.exception("Error during hotkey cycle")
+
+        keyboard.add_hotkey(hotkey, on_hotkey)
+        use_hotkey = True
+        _print("✅ Hotkey registered. Waiting for trigger…")
+    except Exception as exc:
+        logging.warning("Hotkey unavailable: %s", exc)
+        _print("ℹ️  Global hotkey unavailable; falling back to Enter-to-talk mode.")
+
+    try:
+        if use_hotkey:
+            import time
+
+            while True:
+                time.sleep(0.5)
+        else:
+            while True:
+                try:
+                    line = input()
+                except EOFError:
+                    break
+                if line.strip().lower() in ("q", "quit", "exit"):
+                    break
+                pipeline.listen_sync(_terminal_callbacks())
+                _print("Press Enter to listen again (or type q to quit)…")
+    except KeyboardInterrupt:
+        _print("\n👋 Bye.")
+    finally:
+        if use_hotkey:
+            try:
+                import keyboard  # type: ignore
+
+                keyboard.unhook_all_hotkeys()
+            except Exception:
+                pass
+    return 0
+
+
+def cmd_ui(pipeline: Pipeline, config: dict[str, Any]) -> int:
+    """PySide6 popup frontend driven entirely by Pipeline callbacks."""
+    try:
+        from PySide6.QtCore import QTimer
+        from PySide6.QtWidgets import QApplication
+
+        from ui_popup import PopupBridge, PopupWindow
+    except Exception as exc:
+        logging.warning("PySide6 UI unavailable: %s", exc)
+        _print("❌ PySide6 is not installed. Run `pip install -r requirements.txt` to use `ui`.")
+        return 1
+
+    app = QApplication.instance() or QApplication(sys.argv)
+    popup = PopupWindow(config)
+    bridge = PopupBridge()
+
+    bridge.trigger.connect(lambda: _ui_start_cycle(popup, bridge, pipeline))
+    bridge.listening.connect(popup.show_listening)
+    bridge.heard.connect(popup.show_heard)
+    bridge.thinking.connect(popup.show_thinking)
+    bridge.result.connect(popup.show_result)
+
+    hotkey = str(config.get("ui_hotkey") or config.get("hotkey") or "ctrl+space")
+    _print(f"🎙️  Popup ready. Press {hotkey} anywhere to talk (Ctrl+C to exit).")
+
+    hotkey_handle = None
+    poll_timer = None
+    try:
+        import keyboard  # type: ignore
+
+        hotkey_handle = keyboard.add_hotkey(hotkey, bridge.trigger.emit)
+        _print("✅ Global hotkey registered.")
+    except Exception as exc:
+        logging.warning("UI hotkey unavailable: %s", exc)
+        _print(f"ℹ️  Global hotkey unavailable ({exc}); using polling fallback.")
+        try:
+            import keyboard as _kb  # type: ignore
+
+            poll_state = {"pressed": False}
+
+            def poll() -> None:
+                try:
+                    pressed = bool(_kb.is_pressed(hotkey))
+                except Exception:
+                    pressed = False
+                if pressed and not poll_state["pressed"]:
+                    bridge.trigger.emit()
+                poll_state["pressed"] = pressed
+
+            poll_timer = QTimer()
+            poll_timer.setInterval(60)
+            poll_timer.timeout.connect(poll)
+            poll_timer.start()
+        except Exception:
+            _print("⚠️  No hotkey backend. Use `python main.py listen` instead.")
+
+    try:
+        import signal
+
+        signal.signal(signal.SIGINT, lambda *_: app.quit())
+    except Exception:
+        pass
+
+    try:
+        app.exec()
+    except KeyboardInterrupt:
+        app.quit()
+    finally:
+        if poll_timer is not None:
+            poll_timer.stop()
+        if hotkey_handle is not None:
+            try:
+                import keyboard  # type: ignore
+
+                remover = getattr(keyboard, "remove_hotkey", None)
+                if callable(remover):
+                    remover(hotkey_handle)
+                else:
+                    keyboard.unhook_all_hotkeys()
+            except Exception:
+                pass
+    return 0
+
+
+def _ui_start_cycle(popup: Any, bridge: Any, pipeline: Pipeline) -> None:
+    """Runs on the Qt main thread; Pipeline emits signals from its worker."""
+    if pipeline.busy:
+        return
+    pipeline.listen_once(bridge.callbacks())
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="voice_launcher", description="Offline voice app launcher")
+    sub = p.add_subparsers(dest="command", required=False)
+
+    p_listen = sub.add_parser("listen", help="Record once, transcribe, and act")
+    p_listen.set_defaults(_cmd="listen")
+
+    p_loop = sub.add_parser("loop", help="Run hotkey loop")
+    p_loop.set_defaults(_cmd="loop")
+
+    p_say = sub.add_parser("say", help="Route text directly to the brain")
+    p_say.add_argument("text", help="Text to route")
+    p_say.set_defaults(_cmd="say")
+
+    p_apps = sub.add_parser("apps", help="List indexed apps or test lookup")
+    p_apps.add_argument("query", nargs="?", help="Optional app name to look up")
+    p_apps.set_defaults(_cmd="apps")
+
+    p_refresh = sub.add_parser("refresh", help="Rebuild the app index")
+    p_refresh.set_defaults(_cmd="refresh")
+
+    p_prepare = sub.add_parser("prepare", help="Cache Cactus engine/weights for offline use")
+    p_prepare.set_defaults(_cmd="prepare")
+
+    p_ui = sub.add_parser("ui", help="Run the SkyDive-style popup overlay (default)")
+    p_ui.set_defaults(_cmd="ui")
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    _configure_console()
+    setup_logging()
+    config = load_config()
+    configure_offline_mode(config)
+
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    cmd = getattr(args, "_cmd", None)
+    # `ui` is the default frontend: bare `python main.py` launches the popup.
+    if cmd is None:
+        cmd = "ui"
+
+    # These commands do not need the shared pipeline (and prepare must work
+    # before any model is loaded).
+    if cmd == "prepare":
+        return cmd_prepare(config)
+
+    # Build shared index/brain once and wrap them in the UI-free Pipeline.
+    try:
+        index = AppIndex(config=config)
+    except Exception:
+        logging.exception("Failed to build app index")
+        _print("❌ Failed to build app index. See voice_launcher.log for details.")
+        return 1
+
+    brain = Brain(index=index, config=config)
+    pipeline = Pipeline(index=index, brain=brain, config=config)
+
+    try:
+        if cmd == "apps":
+            return cmd_apps(index, args.query)
+        if cmd == "refresh":
+            return cmd_refresh(index)
+        if cmd == "say":
+            return cmd_say(pipeline, args.text)
+        if cmd == "listen":
+            return cmd_listen(pipeline)
+        if cmd == "loop":
+            return cmd_loop(pipeline, config)
+        if cmd == "ui":
+            return cmd_ui(pipeline, config)
+        parser.print_help()
+        return 2
+    except KeyboardInterrupt:
+        _print("\n👋 Bye.")
+        return 130
+    except Exception:
+        logging.exception("Unhandled error")
+        _print("❌ Something went wrong. See voice_launcher.log for details.")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

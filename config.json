@@ -1,0 +1,25 @@
+{
+  "hotkey": "ctrl+alt+space",
+  "ui_hotkey": "ctrl+space",
+  "energy_threshold": 600,
+  "silence_seconds": 0.45,
+  "max_seconds": 9,
+  "search_engine": "https://www.google.com/search?q=",
+  "app_aliases": {
+    "chrome": "Google Chrome",
+    "edge": "Microsoft Edge"
+  },
+  "audio_mode": true,
+  "transcription_language": "en",
+  "whistle_weights": null,
+  "max_keywords": 40,
+  "recognition_keywords": [],
+  "offline_mode": true,
+  "popup": {
+    "position": "top-center",
+    "margin_px": 16,
+    "width": 230,
+    "height": 75,
+    "result_hide_seconds": 1.2
+  }
+}

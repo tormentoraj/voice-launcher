@@ -19,8 +19,17 @@ from brain import Brain  # noqa: E402
 from core import Pipeline  # noqa: E402
 from index import AppIndex  # noqa: E402
 
-LOG_PATH = _HERE / "voice_launcher.log"
-CONFIG_PATH = _HERE / "config.json"
+
+def _app_dir() -> Path:
+    """Directory for mutable user files (config/log) next to the app."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return _HERE
+
+
+APP_DIR = _app_dir()
+LOG_PATH = APP_DIR / "voice_launcher.log"
+CONFIG_PATH = APP_DIR / "config.json"
 
 DEFAULT_CONFIG: dict[str, Any] = {
     "hotkey": "ctrl+alt+space",
@@ -151,6 +160,83 @@ def load_config() -> dict[str, Any]:
     if not isinstance(aliases, dict):
         config["app_aliases"] = dict(DEFAULT_CONFIG["app_aliases"])
     return config
+
+
+def _startup_shortcut_path() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if not appdata:
+        raise RuntimeError("APPDATA is not set; cannot locate Startup folder.")
+    return Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "VoiceLauncher.lnk"
+
+
+def _startup_target() -> tuple[str, str, str]:
+    """Return (target, arguments, working_dir) for the startup shortcut."""
+    if getattr(sys, "frozen", False):
+        exe = Path(sys.executable).resolve()
+        return str(exe), "", str(exe.parent)
+    script = Path(__file__).resolve()
+    pythonw = Path(sys.executable).with_name("pythonw.exe")
+    target = str(pythonw if pythonw.exists() else Path(sys.executable))
+    return target, f'"{script}" ui', str(script.parent)
+
+
+def cmd_install_startup() -> int:
+    """Create a Startup-folder shortcut so Voice Launcher runs at logon."""
+    shortcut = _startup_shortcut_path()
+    target, arguments, workdir = _startup_target()
+    shortcut.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        import win32com.client  # type: ignore
+
+        shell = win32com.client.Dispatch("WScript.Shell")
+        lnk = shell.CreateShortcut(str(shortcut))
+        lnk.TargetPath = target
+        lnk.Arguments = arguments
+        lnk.WorkingDirectory = workdir
+        lnk.Description = "Voice Launcher popup (Ctrl+Space)"
+        lnk.IconLocation = target
+        lnk.Save()
+    except Exception:
+        # Fallback: PowerShell COM (works without pywin32).
+        ps = f"""
+$WshShell = New-Object -ComObject WScript.Shell
+$Shortcut = $WshShell.CreateShortcut('{str(shortcut).replace("'", "''")}')
+$Shortcut.TargetPath = '{target.replace("'", "''")}'
+$Shortcut.Arguments = '{arguments.replace("'", "''")}'
+$Shortcut.WorkingDirectory = '{workdir.replace("'", "''")}'
+$Shortcut.Description = 'Voice Launcher popup (Ctrl+Space)'
+$Shortcut.Save()
+"""
+        import subprocess
+
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps],
+            capture_output=True,
+            text=True,
+        )
+        if r.returncode != 0:
+            logging.error("Startup shortcut creation failed: %s", r.stderr.strip())
+            _print("❌ Could not create startup shortcut. See voice_launcher.log.")
+            return 1
+
+    _print(f"✅ Startup enabled: {shortcut}")
+    _print("   Voice Launcher will start at Windows logon (popup, Ctrl+Space).")
+    return 0
+
+
+def cmd_remove_startup() -> int:
+    shortcut = _startup_shortcut_path()
+    try:
+        if shortcut.exists():
+            shortcut.unlink()
+            _print(f"✅ Startup removed: {shortcut}")
+        else:
+            _print("ℹ️  Startup shortcut was not installed.")
+        return 0
+    except Exception as exc:
+        logging.exception("Failed to remove startup shortcut")
+        _print(f"❌ Could not remove startup shortcut: {exc}")
+        return 1
 
 
 def _print(msg: str) -> None:
@@ -408,6 +494,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_ui = sub.add_parser("ui", help="Run the SkyDive-style popup overlay (default)")
     p_ui.set_defaults(_cmd="ui")
 
+    p_startup = sub.add_parser("install-startup", help="Start Voice Launcher automatically at Windows logon")
+    p_startup.set_defaults(_cmd="install-startup")
+
+    p_unstartup = sub.add_parser("remove-startup", help="Remove the Windows logon startup shortcut")
+    p_unstartup.set_defaults(_cmd="remove-startup")
+
     return p
 
 
@@ -429,6 +521,10 @@ def main(argv: list[str] | None = None) -> int:
     # before any model is loaded).
     if cmd == "prepare":
         return cmd_prepare(config)
+    if cmd == "install-startup":
+        return cmd_install_startup()
+    if cmd == "remove-startup":
+        return cmd_remove_startup()
 
     # Build shared index/brain once and wrap them in the UI-free Pipeline.
     try:

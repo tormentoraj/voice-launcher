@@ -3,3 +3,6 @@
 voice_launcher.log
 .venv/
 *.wav
+build/
+dist/
+*.spec

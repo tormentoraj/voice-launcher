@@ -85,6 +85,13 @@ Cache the Cactus engine and weights once while online (recommended before going 
 python main.py prepare
 ```
 
+Start automatically at Windows logon (creates a Startup-folder shortcut):
+
+```powershell
+python main.py install-startup
+python main.py remove-startup
+```
+
 ## Configuration
 
 `config.json`:
@@ -151,6 +158,20 @@ The only network action at runtime is opening the user-requested search/website 
 ## Logs
 
 Errors and diagnostics are written to `voice_launcher.log` in the project folder. The CLI shows friendly messages instead of stack traces.
+
+## Windows app / portable release
+
+Build a windowed portable app (`startup.exe`) and a release zip:
+
+```powershell
+build_release.cmd
+```
+
+Output:
+- `dist\startup\startup.exe` — runs the popup overlay (no console). Press Ctrl+Space to talk.
+- `dist\VoiceLauncher-portable-win64.zip` — portable release for GitHub.
+
+The packaged app reads `config.json` from the folder next to `startup.exe`. On first run (or after `prepare`), Cactus model files are cached under the user profile for offline use.
 
 ## Windows notes
 

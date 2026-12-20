@@ -18,6 +18,24 @@ def subprocess_run(cmd: list[str]) -> None:
         subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except Exception:
         log.debug("command failed: %s", cmd, exc_info=True)
+
+
+def _type_text(text: str) -> bool:
+    txt = (text or "").replace("'", "''")
+    if not txt:
+        return False
+    # Use SendKeys for broad compatibility; clipboard paste would overwrite user's clipboard.
+    ps = f"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{txt}')"
+    try:
+        subprocess.Popen(['powershell','-NoProfile','-Command', ps], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return True
+    except Exception:
+        log.debug("type failed", exc_info=True)
+        return False
+
+
+def _send_keys(keys: str) -> None:
+    subprocess_run(['powershell','-NoProfile','-Command', f"$w=New-Object -ComObject WScript.Shell;$w.SendKeys(\"{keys}\")"])
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
@@ -95,8 +113,52 @@ class Brain:
             else:
                 return "Nothing to confirm."
         if lower in ("no", "cancel", "never mind", "zruš"):
+            if self.config.get("_dictation"):
+                self.config["_dictation"] = False
+                self.config["_dictation_started"] = False
+                self.config["_dictation_last"] = ""
+                return "✅ Dictation off."
             if self.config.pop("_pending_confirm", None):
                 return "Cancelled."
+        # dictation mode
+        dictation = bool(self.config.get("_dictation"))
+        start_phrases = ("start dictation", "dictation mode", "typing mode on", "start typing mode", "dictation on", "start typing")
+        stop_phrases = ("stop dictation", "stop typing", "typing mode off", "dictation off", "cancel dictation", "end dictation", "exit dictation")
+        clean = lower.strip(" .,!?:;\"'")
+        if clean in start_phrases or any(clean == p for p in start_phrases):
+            self.config["_dictation"] = True
+            self.config["_dictation_last"] = ""
+            self.config["_dictation_started"] = False
+            return "🎙️ Dictation on. I'll type what you say. Say 'stop dictation' to finish."
+        if dictation:
+            if clean in stop_phrases or any(p in clean for p in stop_phrases):
+                self.config["_dictation"] = False
+                self.config["_dictation_started"] = False
+                self.config["_dictation_last"] = ""
+                return "✅ Dictation off."
+            if clean in ("new line", "next line", "enter", "nový riadok"):
+                _send_keys("{ENTER}")
+                self.config["_dictation_last"] = "\n"
+                return "↵ new line"
+            if clean in ("delete that", "undo that", "scratch that", "zmaž to"):
+                last = str(self.config.get("_dictation_last") or "")
+                if last:
+                    n = len(last)
+                    _send_keys("{BACKSPACE}" * min(max(1, n), 300))
+                    self.config["_dictation_last"] = ""
+                    return "⌫ deleted last dictation"
+                return "Nothing to delete."
+            # type literal text
+            text_to_type = raw.strip()
+            if not text_to_type:
+                return "..."  # keep listening
+            prefix = "" if (not self.config.get("_dictation_started")) or str(self.config.get("_dictation_last") or "").endswith("\n") else " "
+            chunk = prefix + text_to_type
+            _type_text(chunk)
+            self.config["_dictation_last"] = chunk
+            self.config["_dictation_started"] = True
+            return f"⌨️ {text_to_type}"
+
         # context follow-ups
         ctx = self.config.setdefault("_ctx", {})
         if isinstance(ctx, dict):
@@ -113,7 +175,7 @@ class Brain:
                 if last:
                     raw = str(last); lower = raw.lower()
         if lower in ("help", "what can you do", "commands", "pomoc"):
-            return "Commands: open <app/site>, search <query>, volume up/down, mute/unmute, lock, screenshot, timer 5 minutes, switch to <app>, close <app> (confirm), copy/paste/type, macros. Say 'number 1' to pick suggestion."
+            return "Commands: open <app/site>, search <query>, volume up/down, mute/unmute, lock, screenshot, timer 5 minutes, switch to <app>, close <app> (confirm), copy/paste/type, start dictation/stop dictation, macros. Say 'number 1' to pick suggestion."
 
         # macros
         macros = self.config.get("macros") or {}

@@ -13,6 +13,7 @@ Offline Windows voice launcher. Press a hotkey, speak, and it runs local command
 - **Web search**: `search for weather in kosice` (also handles mishears like `surge ...`).
 - **Local PC actions**: `mute` / `unmute`, `volume up`, `volume down`, `lock`, `screenshot`.
 - **Clipboard/text actions**: `copy`, `paste`, `select all`, `type hello world`.
+- **Dictation mode**: `start dictation` -> types everything you say into the focused app; say `stop dictation` to end (`new line`, `delete that` supported).
 - **Window/app control**: `switch to chrome`, `minimize window`, `close notepad` (asks for confirmation).
 - **Timers/reminders (offline)**: `timer 5 minutes`, `remind me in 10 seconds take a break`.
 - **Context follow-ups**: `open it`, `search that`, `again`.

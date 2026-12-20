@@ -90,48 +90,54 @@ class Pipeline:
     def _listen_cycle(self, callbacks: Mapping[str, Callable[..., None]] | Any | None) -> None:
         result: dict[str, Any] = {"type": "voice", "ok": False, "text": "", "message": ""}
         try:
-            _emit(callbacks, "on_listening")
-            ears = self._get_ears()
-            dev = self.config.get("input_device")
-            profiles = self.config.get("mic_profiles") or {}
-            prof = profiles.get(str(dev)) if isinstance(profiles, dict) else None
-            audio = ears.record_until_silence(
-                energy_threshold=int(self.config.get("energy_threshold", 250)),
-                silence_seconds=float(self.config.get("silence_seconds", 0.7)),
-                max_seconds=float(self.config.get("max_seconds", 9.0)),
-                auto_calibrate=bool(self.config.get("auto_calibrate", True)),
-                device=dev,
-                profile_threshold=float(prof) if prof else None,
-            )
-            lt = getattr(ears, "LAST_THRESHOLD", None)
-            if lt and isinstance(profiles, dict):
-                profiles[str(dev)] = round(float(lt), 1)
-                self.config["mic_profiles"] = profiles
-            if audio is None:
-                msg = "I didn't hear anything. Hold the hotkey and say a command."
-                result["message"] = msg
-                _emit(callbacks, "on_result", False, msg)
-                return
+            while True:
+                _emit(callbacks, "on_listening")
+                ears = self._get_ears()
+                dev = self.config.get("input_device")
+                profiles = self.config.get("mic_profiles") or {}
+                prof = profiles.get(str(dev)) if isinstance(profiles, dict) else None
+                audio = ears.record_until_silence(
+                    energy_threshold=int(self.config.get("energy_threshold", 250)),
+                    silence_seconds=float(self.config.get("silence_seconds", 0.7)),
+                    max_seconds=float(self.config.get("max_seconds", 9.0)),
+                    auto_calibrate=bool(self.config.get("auto_calibrate", True)),
+                    device=dev,
+                    profile_threshold=float(prof) if prof else None,
+                )
+                lt = getattr(ears, "LAST_THRESHOLD", None)
+                if lt and isinstance(profiles, dict):
+                    profiles[str(dev)] = round(float(lt), 1)
+                    self.config["mic_profiles"] = profiles
+                if audio is None:
+                    if self.config.get("_dictation"):
+                        continue  # keep listening in dictation mode
+                    msg = "I didn't hear anything. Hold the hotkey and say a command."
+                    result["message"] = msg
+                    _emit(callbacks, "on_result", False, msg)
+                    return
 
-            text = str(ears.transcribe(
-                audio,
-                keywords=self.recognition_keywords(),
-                language=str(self.config.get("transcription_language") or "en") or None,
-                backend=str(self.config.get("stt_backend") or "faster-whisper"),
-                model=str(self.config.get("stt_model") or "base.en"),
-                fast_model=str(self.config.get("stt_fast_model") or ""),
-                compute_type=str(self.config.get("stt_compute_type") or "int8"),
-                device=str(self.config.get("stt_device") or "cpu"),
-            ) or "").strip()
-            result["text"] = text
-            if text:
-                _emit(callbacks, "on_heard", text)
-            _emit(callbacks, "on_thinking")
-            self.config["_last_heard"] = self.last_heard
-            msg = str(self.brain.handle(text)).strip() if text else "I didn't catch that. Try 'open Chrome'."
-            self.last_heard = text
-            result.update({"ok": self._ok(msg), "message": msg})
-            _emit(callbacks, "on_result", result["ok"], msg)
+                text = str(ears.transcribe(
+                    audio,
+                    keywords=self.recognition_keywords(),
+                    language=str(self.config.get("transcription_language") or "en") or None,
+                    backend=str(self.config.get("stt_backend") or "faster-whisper"),
+                    model=str(self.config.get("stt_model") or "base.en"),
+                    fast_model=str(self.config.get("stt_fast_model") or ""),
+                    compute_type=str(self.config.get("stt_compute_type") or "int8"),
+                    device=str(self.config.get("stt_device") or "cpu"),
+                ) or "").strip()
+                result["text"] = text
+                if text:
+                    _emit(callbacks, "on_heard", text)
+                _emit(callbacks, "on_thinking")
+                self.config["_last_heard"] = self.last_heard
+                msg = str(self.brain.handle(text)).strip() if text else ("..." if self.config.get("_dictation") else "I didn't catch that. Try 'open Chrome'.")
+                self.last_heard = text
+                result.update({"ok": self._ok(msg), "message": msg})
+                _emit(callbacks, "on_result", result["ok"], msg)
+                if self.config.get("_dictation"):
+                    continue
+                return
         except Exception as exc:
             log.exception("Listen cycle failed")
             msg = f"Microphone problem: {exc}" if "microphone" in str(exc).lower() else (str(exc).strip() or "Something went wrong. See voice_launcher.log.")

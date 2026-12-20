@@ -172,42 +172,26 @@ class Brain:
             return f"⏱️ timer set: {n} {unit}" + (f" — {msg}" if m.group(3) else "")
 
         # clipboard/text actions
-        if lower in ("paste", "prilep", "vložiť"):
+        cmd_text = lower
+        m = re.match(r"^(?:please\s+)?(?:do\s+)?(?:open|run|do)\s+(paste|copy|select all)$", lower)
+        if m:
+            cmd_text = m.group(1)
+        if cmd_text in ("paste", "prilep", "vložiť"):
             subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("^v")'])
             return "📋 paste"
-        if lower in ("copy", "copy that", "skopíruj"):
+        if cmd_text in ("copy", "copy that", "skopíruj", "copy text"):
             subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("^c")'])
             return "📋 copy"
-        if lower in ("select all", "vyber všetko"):
+        if cmd_text in ("select all", "vyber všetko"):
             subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("^a")'])
             return "📋 select all"
-        m = re.match(r"^(?:type|write)\s+(.+)$", raw, flags=re.I)
+        m = re.match(r"^(?:type|write|dictate)\s+(.+)$", raw, flags=re.I)
         if m:
             txt = m.group(1).replace("'", "''")
             subprocess_run(['powershell','-NoProfile','-Command', f"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{txt}')"])
             return f"⌨️ typing: {m.group(1)[:60]}"
-
-        # window/app control
-        if lower in ("minimize", "minimize window", "minimalizuj"):
-            subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("% n")'])
-            return "🪟 minimize window"
-        m = re.match(r"^(?:switch to|focus)\s+(.+)$", lower)
-        if m:
-            name = m.group(1).strip().replace("'","''")
-            subprocess_run(['powershell','-NoProfile','-Command', f"$w=New-Object -ComObject WScript.Shell; $null=$w.AppActivate('{name}')"])
-            return f"🪟 switch to {m.group(1).strip()}"
-        m = re.match(r"^(?:close|kill)\s+(.+)$", lower)
-        if m:
-            target = m.group(1).strip()
-            pending = self.config.get("_pending_confirm")
-            if pending == f"close:{target.lower()}":
-                self.config.pop("_pending_confirm", None)
-                # best-effort: close by process name
-                pn = target.replace('.exe','')
-                subprocess_run(['powershell','-NoProfile','-Command', f"Get-Process -Name '{pn.replace(chr(39),chr(39)+chr(39))}' -ErrorAction SilentlyContinue | Stop-Process -Force"])
-                return f"⚠️ close requested for {target}"
-            self.config["_pending_confirm"] = f"close:{target.lower()}"
-            return f"Confirm close '{target}'? Say 'yes' to proceed."
+        if lower in ("type", "write", "dictate"):
+            return "Tell me what to type, e.g. 'type hello world'."
 
         # local OS actions (deterministic)
         if lower in ("mute", "unmute", "mute volume", "unmute volume", "stíšiť", "stlmiť", "odtlmiť"):

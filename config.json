@@ -1,4 +1,4 @@
-﻿{
+{
   "hotkey": "ctrl+alt+space",
   "ui_hotkey": "ctrl+space",
   "energy_threshold": 250,
@@ -144,7 +144,8 @@
     "stim": "Steam",
     "steam app": "Steam",
     "open steam": "Steam",
-    "unmute": "Run"
+    "unmute": "Run",
+    "volume down.": "olk"
   },
   "audio_mode": true,
   "transcription_language": "en",

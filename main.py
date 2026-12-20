@@ -204,7 +204,7 @@ def load_config() -> dict[str, Any]:
     for path in candidates:
         try:
             if path.exists():
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if isinstance(data, dict):
                     config.update(data)
                 break
@@ -335,12 +335,16 @@ def cmd_apps(index: AppIndex, query: str | None) -> int:
 
 def _first_run_check(config: dict[str, Any]) -> None:
     backend = str(config.get("stt_backend") or "faster-whisper").lower()
-    if backend in ("faster-whisper","whisper","fw"):
-        model = str(config.get("stt_model") or "base.en")
-        # quick check: HF cache usually has model dir; if not, warn once
-        cache = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
-        if not cache.exists():
-            _print("⚠️  First run: speech model may need download. Run `python main.py prepare` once for offline use.")
+    if backend not in ("faster-whisper", "whisper", "fw"):
+        return
+    model = str(config.get("stt_model") or "base.en")
+    local = _script_dir() / "models" / model
+    if local.exists() or os.path.exists(model):
+        return
+    cache = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+    if cache.exists():
+        return
+    _print("⚠️  First run: speech model not found locally. Run `python main.py prepare` once (or place model in ./models/).")
 
 
 def cmd_refresh(index: AppIndex) -> int:

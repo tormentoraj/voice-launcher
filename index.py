@@ -46,6 +46,25 @@ def _normalize_key(name: str) -> str:
     return " ".join(name.lower().split())
 
 
+def _phonetic(text: str) -> str:
+    # tiny offline phonetic key (soundex-like) for fuzzy rescue
+    t = __import__("re").sub(r"[^a-z0-9]+", "", (text or "").lower())
+    if not t:
+        return ""
+    first = t[0]
+    trans = str.maketrans("bfpvcgjkqsxzdtlmnr", "111122222222334556")
+    digits = []
+    last = ""
+    for ch in t[1:]:
+        d = ch.translate(trans)
+        d = d if d.isdigit() else ""
+        if d and d != last:
+            digits.append(d)
+        if d:
+            last = d
+    return (first + "".join(digits) + "000")[:4]
+
+
 def _resolve_lnk(path: str) -> str | None:
     """Resolve a .lnk shortcut target using pywin32 if available."""
     if not _HAS_PYWIN32:
@@ -234,6 +253,8 @@ class AppIndex:
         self.config = config or {}
         self._apps: list[dict[str, Any]] = []
         self._by_key: dict[str, dict[str, Any]] = {}
+        self.usage: dict[str, int] = {}
+        self._load_usage()
         self.refresh()
 
     @property
@@ -286,6 +307,33 @@ class AppIndex:
             path.write_text(json.dumps({"ts": time.time(), "apps": self._apps}, ensure_ascii=False), encoding="utf-8")
         except Exception:
             log.debug("Could not save app cache", exc_info=True)
+
+    def _usage_path(self) -> Path | None:
+        p = self.config.get("_config_path")
+        return Path(str(p)).with_name("usage.json") if p else None
+
+    def _load_usage(self) -> None:
+        p = self._usage_path()
+        if not p or not p.exists():
+            return
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                self.usage = {str(k): int(v) for k, v in data.items() if str(k)}
+        except Exception:
+            self.usage = {}
+
+    def bump_usage(self, name: str) -> None:
+        key = _normalize_key(name)
+        if not key:
+            return
+        self.usage[key] = int(self.usage.get(key, 0)) + 1
+        p = self._usage_path()
+        if p:
+            try:
+                p.write_text(json.dumps(self.usage, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
 
     def _alias_lookup(self, spoken: str) -> dict[str, Any] | None:
         aliases = self.config.get("app_aliases") or {}
@@ -341,17 +389,9 @@ class AppIndex:
         if not spoken or not self._apps:
             return None, 0
         choices = {i: app["name"] for i, app in enumerate(self._apps)}
-        # Use WRatio with default_process normalization as requested
-        match = process.extractOne(
-            spoken,
-            choices,
-            scorer=fuzz.WRatio,
-            processor=utils.default_process,
-            score_cutoff=threshold,
-        )
+        match = process.extractOne(spoken, choices, scorer=fuzz.WRatio, processor=utils.default_process, score_cutoff=threshold)
         if not match:
             return None, 0
-        # match is (value, score, key)
         _value, score, key = match
         try:
             idx = int(key)
@@ -359,7 +399,9 @@ class AppIndex:
             return None, 0
         if idx < 0 or idx >= len(self._apps):
             return None, 0
-        return self._apps[idx], float(score)
+        app = self._apps[idx]
+        boost = min(5.0, float(self.usage.get(_normalize_key(app.get("name", "")), 0)) * 0.5)
+        return app, float(score) + boost
 
     def find(self, spoken: str, threshold: int = 55) -> tuple[dict[str, Any] | None, float]:
         """Find best matching app for spoken name.
@@ -380,7 +422,16 @@ class AppIndex:
         if exact:
             return exact, 100.0
 
-        return self._fuzzy_find(spoken, threshold=threshold)
+        found, score = self._fuzzy_find(spoken, threshold=threshold)
+        if found:
+            return found, score
+        # phonetic rescue (offline)
+        pk = _phonetic(spoken)
+        if pk:
+            for app in self._apps:
+                if _phonetic(app.get("name", "")) == pk:
+                    return app, 62.0
+        return None, 0
 
     def top_matches(self, spoken: str, limit: int = 3) -> list[tuple[dict[str, Any], float]]:
         if not spoken or not self._apps:

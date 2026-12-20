@@ -14,3 +14,5 @@ models/
 launcher.log
 nitro_api.log
 apps_cache.json
+
+usage.json

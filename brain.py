@@ -8,6 +8,8 @@ import os
 import re
 import sys
 import subprocess
+import threading
+import time
 import webbrowser
 
 
@@ -53,12 +55,80 @@ class Brain:
         self.index = index
         self.config = config or {}
 
+    def _post_correct(self, text: str) -> str:
+        t = " ".join((text or "").lower().split())
+        if not t:
+            return ""
+        fixes = {
+            "surge ": "search ", "serch ": "search ", "serach ": "search ",
+            "stím": "steam", "stim ": "steam ", "stym": "steam",
+            "sea ess one point six": "cs 1 6", "counter strike one point six": "cs 1 6",
+        }
+        # config overrides/additions
+        cfg = self.config.get("stt_corrections") or {}
+        if isinstance(cfg, dict):
+            fixes.update({str(k).lower(): str(v).lower() for k, v in cfg.items()})
+        for k, v in sorted(fixes.items(), key=lambda kv: -len(kv[0])):
+            if k in t:
+                t = t.replace(k, v)
+        return " ".join(t.split())
+
     def handle(self, text: str) -> str:
         raw = (text or "").strip()
         if not raw:
             return "I didn't catch that. Try 'open Chrome' or 'search for weather'."
+        raw = self._post_correct(raw) or raw
         lower = raw.lower()
         self.config["_correction_from"] = ""
+        # confirmation
+        if lower in ("yes", "yeah", "confirm", "áno", "ano"):
+            pending = self.config.pop("_pending_confirm", None)
+            if isinstance(pending, str) and pending.startswith("close:"):
+                target = pending.split(":",1)[1]
+                raw = f"close {target}"; lower = raw.lower()
+                self.config["_pending_confirm"] = pending  # let close handler see it
+            elif pending:
+                return f"Nothing to confirm for: {pending}"
+            else:
+                return "Nothing to confirm."
+        if lower in ("no", "cancel", "never mind", "zruš"):
+            if self.config.pop("_pending_confirm", None):
+                return "Cancelled."
+        # context follow-ups
+        ctx = self.config.setdefault("_ctx", {})
+        if isinstance(ctx, dict):
+            if lower in ("open it", "launch it", "run it", "open that", "launch that"):
+                target = ctx.get("last_app") or ctx.get("last_site") or ctx.get("last_query")
+                if target:
+                    raw = f"open {target}"; lower = raw.lower()
+            elif lower in ("search it", "search that", "google it", "google that"):
+                q = ctx.get("last_query") or ctx.get("last_heard")
+                if q:
+                    raw = f"search {q}"; lower = raw.lower()
+            elif lower in ("again", "repeat", "do it again"):
+                last = ctx.get("last_command")
+                if last:
+                    raw = str(last); lower = raw.lower()
+        if lower in ("help", "what can you do", "commands", "pomoc"):
+            return "Commands: open <app/site>, search <query>, volume up/down, mute/unmute, lock, screenshot, timer 5 minutes, switch to <app>, close <app> (confirm), copy/paste/type, macros. Say 'number 1' to pick suggestion."
+
+        # macros
+        macros = self.config.get("macros") or {}
+        if isinstance(macros, dict):
+            cmd = macros.get(lower) or macros.get(" ".join(lower.split()))
+            if cmd and int(self.config.get("_macro_depth", 0)) < 3:
+                self.config["_macro_depth"] = int(self.config.get("_macro_depth", 0)) + 1
+                try:
+                    if isinstance(cmd, list):
+                        out = [self.handle(str(x)) for x in cmd if str(x).strip()]
+                        return " | ".join(out) if out else "Macro had no commands."
+                    if isinstance(cmd, str) and cmd.strip():
+                        return self.handle(cmd)
+                finally:
+                    self.config["_macro_depth"] = max(0, int(self.config.get("_macro_depth", 0)) - 1)
+        if isinstance(ctx, dict):
+            ctx["last_command"] = raw
+            ctx["last_heard"] = raw
         m = re.match(r"^(?:no|nie|not that|nope)[,\s]+(.+)$", lower)
         if m:
             correction = str(self.config.get("_last_heard") or "").strip()
@@ -81,6 +151,60 @@ class Brain:
                 return self._open_site(re.sub(r"\bwebsite\b", "", rest, flags=re.I).strip())
             match, score = self.index.find(rest)
             return self._open_app(rest) if match and score >= 80 else self._open_site(rest)
+
+        # timer/reminder
+        m = re.match(r"^(?:timer|remind me)(?: in)?\s+(\d+)\s*(second|seconds|minute|minutes|hour|hours|min|mins|sec|secs|s|m|h)\b(?:\s+(?:to\s+)?(.+))?$", lower)
+        if m:
+            n = int(m.group(1)); unit = m.group(2); msg = (m.group(3) or "Timer done").strip()
+            mult = 1 if unit.startswith('s') else 3600 if unit.startswith('h') else 60
+            secs = max(1, n * mult)
+            def _fire(message: str) -> None:
+                try:
+                    import ctypes; ctypes.windll.user32.MessageBoxW(0, str(message), "Voice Launcher timer", 0x40)
+                except Exception:
+                    pass
+            t = threading.Timer(secs, _fire, args=(msg,))
+            t.daemon = True
+            t.start()
+            return f"⏱️ timer set: {n} {unit}" + (f" — {msg}" if m.group(3) else "")
+
+        # clipboard/text actions
+        if lower in ("paste", "prilep", "vložiť"):
+            subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("^v")'])
+            return "📋 paste"
+        if lower in ("copy", "copy that", "skopíruj"):
+            subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("^c")'])
+            return "📋 copy"
+        if lower in ("select all", "vyber všetko"):
+            subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("^a")'])
+            return "📋 select all"
+        m = re.match(r"^(?:type|write)\s+(.+)$", raw, flags=re.I)
+        if m:
+            txt = m.group(1).replace("'", "''")
+            subprocess_run(['powershell','-NoProfile','-Command', f"Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('{txt}')"])
+            return f"⌨️ typing: {m.group(1)[:60]}"
+
+        # window/app control
+        if lower in ("minimize", "minimize window", "minimalizuj"):
+            subprocess_run(['powershell','-NoProfile','-Command','$w=New-Object -ComObject WScript.Shell;$w.SendKeys("% n")'])
+            return "🪟 minimize window"
+        m = re.match(r"^(?:switch to|focus)\s+(.+)$", lower)
+        if m:
+            name = m.group(1).strip().replace("'","''")
+            subprocess_run(['powershell','-NoProfile','-Command', f"$w=New-Object -ComObject WScript.Shell; $null=$w.AppActivate('{name}')"])
+            return f"🪟 switch to {m.group(1).strip()}"
+        m = re.match(r"^(?:close|kill)\s+(.+)$", lower)
+        if m:
+            target = m.group(1).strip()
+            pending = self.config.get("_pending_confirm")
+            if pending == f"close:{target.lower()}":
+                self.config.pop("_pending_confirm", None)
+                # best-effort: close by process name
+                pn = target.replace('.exe','')
+                subprocess_run(['powershell','-NoProfile','-Command', f"Get-Process -Name '{pn.replace(chr(39),chr(39)+chr(39))}' -ErrorAction SilentlyContinue | Stop-Process -Force"])
+                return f"⚠️ close requested for {target}"
+            self.config["_pending_confirm"] = f"close:{target.lower()}"
+            return f"Confirm close '{target}'? Say 'yes' to proceed."
 
         # local OS actions (deterministic)
         if lower in ("mute", "unmute", "mute volume", "unmute volume", "stíšiť", "stlmiť", "odtlmiť"):
@@ -108,6 +232,15 @@ class Brain:
 
         match, score = self.index.find(raw)
         if match and score >= 60:
+            return self._open_app(raw)
+        # uncertain-STT rescue: look for known action/app inside noisy text
+        for w in ("search", "find", "google"):
+            if w in lower:
+                q = raw.lower().split(w,1)[1].strip(" :,-")
+                if q:
+                    return self._search(q)
+        best = self.index.find(raw)
+        if best[0] and best[1] >= 58:
             return self._open_app(raw)
         return f"I wasn't sure what to do with '{raw}'. Try 'open <app>', 'search for <query>', or 'go to <website>'."
 
@@ -158,6 +291,10 @@ class Brain:
             self.config["_correction_from"] = ""
         ok, err = _launch(match["path"])
         if ok:
+            try: self.index.bump_usage(match.get("name",""))
+            except Exception: pass
+            ctx = self.config.setdefault("_ctx", {})
+            if isinstance(ctx, dict): ctx["last_app"] = match.get("name","")
             hint = " (low confidence match)" if score < 65 else ""
             learned = " (learned alias)" if correction else ""
             return f"✅ launching {match['name']}{hint}{learned}"
@@ -193,6 +330,8 @@ class Brain:
         url = str(self.config.get("search_engine") or "https://www.google.com/search?q=") + quote_plus(q)
         try:
             webbrowser.open(url)
+            ctx = self.config.setdefault("_ctx", {})
+            if isinstance(ctx, dict): ctx["last_query"] = q
             return f"🔎 searching the web for: {q}"
         except Exception as exc:
             return f"Couldn't open the browser ({exc})."
@@ -204,6 +343,8 @@ class Brain:
         url = _normalize_site(raw)
         try:
             webbrowser.open(url)
+            ctx = self.config.setdefault("_ctx", {})
+            if isinstance(ctx, dict): ctx["last_site"] = url
             return f"🌐 opening {url}"
         except Exception as exc:
             return f"Couldn't open {url} ({exc})."

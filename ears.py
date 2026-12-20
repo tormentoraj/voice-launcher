@@ -163,7 +163,9 @@ def record_until_silence(
                 captured.append(block.copy())
                 speech_blocks += 1
                 silence_count = 0 if voiced else silence_count + 1
-                if silence_count >= silence_blocks_needed or speech_blocks >= max_blocks:
+                # adaptive: allow slightly longer pause for longer utterances, cap
+                needed = silence_blocks_needed + min(8, speech_blocks // 60)
+                if silence_count >= needed or speech_blocks >= max_blocks:
                     break
     finally:
         if stream is not None:
@@ -203,8 +205,22 @@ def _resolve_device(device: str) -> str:
         return "cpu"
 
 
+def _resolve_model_path(model_name: str) -> str:
+    name = str(model_name or "").strip()
+    if not name:
+        return "base.en"
+    if os.path.exists(name):
+        return name
+    here = os.path.dirname(os.path.abspath(__file__))
+    local = os.path.join(here, "models", name)
+    if os.path.exists(local):
+        return local
+    return name
+
+
 def _get_model(model_name: str, device: str, compute_type: str) -> Any:
     global _STT_MODEL, _STT_MODEL_KEY
+    model_name = _resolve_model_path(model_name)
     device = _resolve_device(device)
     key = (model_name, device, compute_type)
     with _STT_LOCK:

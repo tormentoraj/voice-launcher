@@ -338,7 +338,7 @@ def _first_run_check(config: dict[str, Any]) -> None:
     if backend not in ("faster-whisper", "whisper", "fw"):
         return
     model = str(config.get("stt_model") or "base.en")
-    local = _script_dir() / "models" / model
+    local = _HERE / "models" / model
     if local.exists() or os.path.exists(model):
         return
     cache = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")

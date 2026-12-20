@@ -30,11 +30,14 @@ log = logging.getLogger(__name__)
 def _launch(path: str) -> tuple[bool, str]:
     try:
         if sys.platform.startswith("win") and hasattr(os, "startfile"):
-            os.startfile(path)  # type: ignore[attr-defined]
+            if os.path.isfile(path) and path.lower().endswith((".exe", ".bat", ".cmd", ".com")):
+                subprocess.Popen([path], cwd=os.path.dirname(path) or None)
+            else:
+                os.startfile(path)  # type: ignore[attr-defined]
         elif sys.platform == "darwin":
-            import subprocess; subprocess.Popen(["open", path])
+            subprocess.Popen(["open", path])
         else:
-            import subprocess; subprocess.Popen(["xdg-open", path])
+            subprocess.Popen(["xdg-open", path])
         return True, ""
     except Exception as exc:
         log.exception("Failed to launch %s", path)
@@ -259,10 +262,17 @@ class Brain:
         aliases = self.config.get("app_aliases") or {}
         if isinstance(aliases, dict):
             target = aliases.get(" ".join(name.lower().split()))
-            if isinstance(target, str) and (target.startswith("http://") or target.startswith("https://") or re.search(r"\.[a-z]{2,}(/|$)", target)) and os.path.exists(target) is False:
-                # URL/domain alias (not a local path)
-                if target.startswith("http") or "." in target.split("/")[0]:
-                    return self._open_site(target)
+            if isinstance(target, str) and target.strip():
+                t = target.strip()
+                if t.startswith("http://") or t.startswith("https://"):
+                    return self._open_site(t)
+                if os.path.exists(t):
+                    ok, err = _launch(t)
+                    return f"✅ launching {os.path.basename(t)}" if ok else f"Found {t} but couldn't launch it ({err})."
+                if re.search(r"\.[a-z]{2,}(/|$)", t) and not os.path.exists(t):
+                    return self._open_site(t)
+                # alias points to an app name; resolve by name
+                name = t
         m = re.fullmatch(r"(?:number\s+)?([1-3])", name.lower())
         pending = self.config.get("_pending_apps") or []
         if m and isinstance(pending, list) and pending:

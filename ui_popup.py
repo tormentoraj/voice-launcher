@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 import time
 from functools import partial
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from PySide6.QtCore import QObject, QRect, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPen
@@ -36,14 +36,14 @@ class PopupBridge(QObject):
     listening = Signal()
     heard = Signal(str)
     thinking = Signal()
-    result = Signal(bool, str)
+    result = Signal(bool, str, bool)
 
-    def callbacks(self) -> dict[str, Any]:
+    def callbacks(self, is_dictating: Callable[[], bool] | None = None) -> dict[str, Any]:
         return {
             "on_listening": self.listening.emit,
             "on_heard": self.heard.emit,
             "on_thinking": self.thinking.emit,
-            "on_result": self.result.emit,
+            "on_result": lambda ok, msg: self.result.emit(bool(ok), str(msg), bool(is_dictating()) if is_dictating else False),
         }
 
 
@@ -102,8 +102,8 @@ class PopupWindow(QWidget):
     # ------------------------------------------------------------------
     # State entry points (called only from Qt slots on the main thread)
     # ------------------------------------------------------------------
-    def show_listening(self) -> None:
-        self._enter("listening", "Listening…")
+    def show_listening(self, dictating: bool = False) -> None:
+        self._enter("listening", "Dictating…" if dictating else "Listening…")
 
     def show_heard(self, text: str) -> None:
         self._enter("heard", str(text or "").strip() or "(heard)")
@@ -111,7 +111,7 @@ class PopupWindow(QWidget):
     def show_thinking(self) -> None:
         self._enter("thinking", "Thinking…")
 
-    def show_result(self, ok: bool, message: str) -> None:
+    def show_result(self, ok: bool, message: str, dictating: bool = False) -> None:
         # Keep heard/thinking visible long enough to read the sequence.
         delay_ms = 0
         now = time.monotonic()
@@ -119,10 +119,11 @@ class PopupWindow(QWidget):
             delay_ms = int(max(0.0, MIN_HEARD_SECONDS - (now - self._state_since)) * 1000)
         elif self.state == "thinking":
             delay_ms = int(max(0.0, MIN_THINKING_SECONDS - (now - self._state_since)) * 1000)
+        apply = partial(self._apply_result, bool(ok), str(message), bool(dictating))
         if delay_ms:
-            QTimer.singleShot(delay_ms, partial(self._apply_result, bool(ok), str(message)))
+            QTimer.singleShot(delay_ms, apply)
         else:
-            self._apply_result(bool(ok), str(message))
+            apply()
 
     def show_error(self, message: str) -> None:
         self.show_result(False, message)
@@ -158,7 +159,7 @@ class PopupWindow(QWidget):
         self._tick()  # paint a live first frame, not a blank one
         self.update()
 
-    def _apply_result(self, ok: bool, message: str) -> None:
+    def _apply_result(self, ok: bool, message: str, dictating: bool = False) -> None:
         if not self.isVisible():
             self.setWindowOpacity(0.0)
             self.show()
@@ -167,12 +168,15 @@ class PopupWindow(QWidget):
             self._fade_direction = 1
             self._fade.start()
 
-        self.state = "result" if ok else "error"
-        self.message = message or ("Done." if ok else "Something went wrong.")
+        self.state = "dictation" if dictating else ("result" if ok else "error")
+        self.message = message or ("Dictating…" if dictating else ("Done." if ok else "Something went wrong."))
         self._state_since = time.monotonic()
         self._anim.start()
+        if dictating:
+            self._hide_timer.stop()
+        else:
+            self._hide_timer.start(int(self.hide_seconds * 1000))
         self.update()
-        self._hide_timer.start(int(self.hide_seconds * 1000))
 
     def _start_fade_out(self) -> None:
         self._fade_direction = -1
@@ -250,7 +254,7 @@ class PopupWindow(QWidget):
         content = card.adjusted(pad_x, pad_y, -pad_x, -pad_y)
         if self.state == "listening":
             self._draw_listening(painter, content)
-        elif self.state == "heard":
+        elif self.state in ("heard", "dictation"):
             self._draw_heard(painter, content)
         elif self.state == "thinking":
             self._draw_thinking(painter, content)

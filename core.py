@@ -25,7 +25,7 @@ def _emit(callbacks: Mapping[str, Callable[..., None]] | Any, name: str, *args: 
 
 class Pipeline:
     def __init__(self, index: AppIndex | None = None, brain: Brain | None = None, config: dict[str, Any] | None = None) -> None:
-        self.config = dict(config or {})
+        self.config = config or {}
         self.index = index or AppIndex(config=self.config)
         self.brain = brain or Brain(index=self.index, config=self.config)
         self._ears: Any = None
@@ -96,10 +96,16 @@ class Pipeline:
                 dev = self.config.get("input_device")
                 profiles = self.config.get("mic_profiles") or {}
                 prof = profiles.get(str(dev)) if isinstance(profiles, dict) else None
+                dictating = bool(self.config.get("_dictation"))
+                silence = float(self.config.get("silence_seconds", 0.7))
+                max_s = float(self.config.get("max_seconds", 9.0))
+                if dictating:
+                    silence = min(silence, 0.45)
+                    max_s = min(max_s, 4.0)
                 audio = ears.record_until_silence(
                     energy_threshold=int(self.config.get("energy_threshold", 250)),
-                    silence_seconds=float(self.config.get("silence_seconds", 0.7)),
-                    max_seconds=float(self.config.get("max_seconds", 9.0)),
+                    silence_seconds=silence,
+                    max_seconds=max_s,
                     auto_calibrate=bool(self.config.get("auto_calibrate", True)),
                     device=dev,
                     profile_threshold=float(prof) if prof else None,

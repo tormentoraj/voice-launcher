@@ -469,7 +469,7 @@ def cmd_ui(pipeline: Pipeline, config: dict[str, Any]) -> int:
     bridge = PopupBridge()
 
     bridge.trigger.connect(lambda: _ui_start_cycle(popup, bridge, pipeline))
-    bridge.listening.connect(popup.show_listening)
+    bridge.listening.connect(lambda: popup.show_listening(bool(pipeline.config.get("_dictation"))))
     bridge.heard.connect(popup.show_heard)
     bridge.thinking.connect(popup.show_thinking)
     bridge.result.connect(popup.show_result)
@@ -563,7 +563,7 @@ def _ui_start_cycle(popup: Any, bridge: Any, pipeline: Pipeline) -> None:
     if pipeline.busy or (now - _LAST_TRIGGER) < 1.5:
         return
     _LAST_TRIGGER = now
-    pipeline.listen_once(bridge.callbacks())
+    pipeline.listen_once(bridge.callbacks(lambda: bool(pipeline.config.get("_dictation"))))
 
 
 def build_parser() -> argparse.ArgumentParser:
